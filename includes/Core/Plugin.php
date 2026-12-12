@@ -13,6 +13,7 @@ use SdAiNewsletter\Adapters\FluentCRM\FluentCrmAdapter;
 use SdAiNewsletter\Adapters\Groundhogg\GroundhoggAdapter;
 use SdAiNewsletter\Adapters\Newsletter\NewsletterAdapter;
 use SdAiNewsletter\Admin\SettingsPage;
+use SdAiNewsletter\Recovery\RecoveryModule;
 
 /**
  * Bootstraps the plugin: settings, AI client, and adapters.
@@ -94,6 +95,12 @@ final class Plugin {
 
 		// Adapter: Groundhogg. Auto-registers only if active.
 		( new GroundhoggAdapter(
+			$plugin->settings,
+			$plugin->ai_client,
+		) )->register();
+
+		// WooCommerce unpaid/failed order recovery. Loads only when WooCommerce is active and enabled.
+		( new RecoveryModule(
 			$plugin->settings,
 			$plugin->ai_client,
 		) )->register();

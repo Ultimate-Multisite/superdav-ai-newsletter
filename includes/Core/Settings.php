@@ -77,6 +77,26 @@ final class Settings {
 				'country',
 				'language',
 			],
+		] + self::recovery_defaults();
+	}
+
+	/**
+	 * Default settings for the WooCommerce order recovery module.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function recovery_defaults(): array {
+		return [
+			'recovery_enabled'               => false,
+			'recovery_step1_delay'           => 30,
+			'recovery_step2_delay'           => 24,
+			'recovery_disable_failed_email'  => true,
+			'recovery_coupon_enabled'        => false,
+			'recovery_coupon_percent'        => 10,
+			'recovery_coupon_min_subtotal'   => 0,
+			'recovery_fallback_paragraph'    => 'We noticed your order is still waiting for payment. If something got in the way, no worries: your items are set aside for a short while and you can pick up right where you left off.',
+			'recovery_system_prompt'         => 'You write one short paragraph for a friendly store email to a shopper who started an order but has not paid yet. Write 2 to 3 warm, personal sentences. Do not mention prices, discounts, coupons or offers. Do not use digits, currency symbols, percent signs or links. Output only the paragraph as plain text.',
+			'recovery_signature'             => '',
 		];
 	}
 
