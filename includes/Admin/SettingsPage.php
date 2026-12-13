@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace SdAiNewsletter\Admin;
 
 use SdAiNewsletter\Core\Settings;
+use SdAiNewsletter\Recovery\RecoveryStats;
 
 /**
  * Renders the "AI Newsletter" admin page under Settings.
@@ -135,7 +136,125 @@ final class SettingsPage {
 			$out['segment_keys'] = [] === $keys ? $defaults['segment_keys'] : array_values( $keys );
 		}
 
+		return $this->sanitize_recovery( $input, $out );
+	}
+
+	/**
+	 * Sanitize the order recovery section.
+	 *
+	 * @param array<string, mixed> $input Raw input.
+	 * @param array<string, mixed> $out   Output built so far.
+	 * @return array<string, mixed>
+	 */
+	private function sanitize_recovery( array $input, array $out ): array {
+		$defaults = Settings::recovery_defaults();
+
+		$out['recovery_enabled']              = ! empty( $input['recovery_enabled'] );
+		$out['recovery_disable_failed_email'] = ! empty( $input['recovery_disable_failed_email'] );
+		$out['recovery_coupon_enabled']       = ! empty( $input['recovery_coupon_enabled'] );
+
+		$out['recovery_step1_delay']         = isset( $input['recovery_step1_delay'] ) ? max( 1, min( 1440, (int) $input['recovery_step1_delay'] ) ) : $defaults['recovery_step1_delay'];
+		$out['recovery_step2_delay']         = isset( $input['recovery_step2_delay'] ) ? max( 1, min( 168, (int) $input['recovery_step2_delay'] ) ) : $defaults['recovery_step2_delay'];
+		$out['recovery_coupon_percent']      = isset( $input['recovery_coupon_percent'] ) ? max( 1, min( 100, (int) $input['recovery_coupon_percent'] ) ) : $defaults['recovery_coupon_percent'];
+		$out['recovery_coupon_min_subtotal'] = isset( $input['recovery_coupon_min_subtotal'] ) ? max( 0, (float) $input['recovery_coupon_min_subtotal'] ) : 0;
+
+		$out['recovery_fallback_paragraph'] = isset( $input['recovery_fallback_paragraph'] ) && '' !== trim( (string) $input['recovery_fallback_paragraph'] )
+			? sanitize_textarea_field( (string) $input['recovery_fallback_paragraph'] )
+			: $defaults['recovery_fallback_paragraph'];
+		$out['recovery_system_prompt']      = isset( $input['recovery_system_prompt'] ) && '' !== trim( (string) $input['recovery_system_prompt'] )
+			? sanitize_textarea_field( (string) $input['recovery_system_prompt'] )
+			: $defaults['recovery_system_prompt'];
+		$out['recovery_signature']          = isset( $input['recovery_signature'] ) ? sanitize_textarea_field( (string) $input['recovery_signature'] ) : '';
+
 		return $out;
+	}
+
+	/**
+	 * Render the "Order recovery" settings section (WooCommerce only).
+	 *
+	 * @param array<string, mixed> $values Current settings.
+	 * @return void
+	 */
+	private function render_recovery_section( array $values ): void {
+		$name  = Settings::OPTION_NAME;
+		$stats = class_exists( 'WooCommerce' ) ? ( new RecoveryStats() )->summary() : null;
+		?>
+		<h2><?php esc_html_e( 'Order recovery (WooCommerce)', 'superdav-ai-newsletter' ); ?></h2>
+		<?php if ( ! class_exists( 'WooCommerce' ) ) : ?>
+			<p class="description"><?php esc_html_e( 'WooCommerce is not active. These settings take effect only when it is.', 'superdav-ai-newsletter' ); ?></p>
+		<?php endif; ?>
+		<p class="description"><?php esc_html_e( 'Sends a short two-email sequence to shoppers who placed an order but did not pay. Off by default.', 'superdav-ai-newsletter' ); ?></p>
+
+		<?php if ( null !== $stats ) : ?>
+			<p>
+				<?php
+				printf(
+					/* translators: 1: step 1 count, 2: step 2 count, 3: recovered orders, 4: recovered revenue (formatted) */
+					esc_html__( 'Last 90 days: %1$d step 1 sent, %2$d step 2 sent, %3$d recovered orders, %4$s recovered revenue.', 'superdav-ai-newsletter' ),
+					(int) $stats['sent_1'],
+					(int) $stats['sent_2'],
+					(int) $stats['recovered'],
+					wp_kses_post( function_exists( 'wc_price' ) ? wc_price( (float) $stats['revenue'] ) : (string) $stats['revenue'] ),
+				);
+				?>
+			</p>
+		<?php endif; ?>
+
+		<table class="form-table" role="presentation">
+			<tbody>
+				<tr>
+					<th scope="row"><label for="sd-ai-recovery-enabled"><?php esc_html_e( 'Enable order recovery', 'superdav-ai-newsletter' ); ?></label></th>
+					<td><input type="checkbox" id="sd-ai-recovery-enabled" name="<?php echo esc_attr( $name ); ?>[recovery_enabled]" value="1" <?php checked( ! empty( $values['recovery_enabled'] ) ); ?> /></td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="sd-ai-recovery-step1"><?php esc_html_e( 'Step 1 delay (minutes)', 'superdav-ai-newsletter' ); ?></label></th>
+					<td>
+						<input type="number" id="sd-ai-recovery-step1" name="<?php echo esc_attr( $name ); ?>[recovery_step1_delay]" value="<?php echo esc_attr( (string) $values['recovery_step1_delay'] ); ?>" min="1" max="1440" />
+						<p class="description"><?php esc_html_e( 'Transactional payment reminder. Always sent before the WooCommerce stock hold expires so the pay link still works.', 'superdav-ai-newsletter' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="sd-ai-recovery-step2"><?php esc_html_e( 'Step 2 delay (hours)', 'superdav-ai-newsletter' ); ?></label></th>
+					<td>
+						<input type="number" id="sd-ai-recovery-step2" name="<?php echo esc_attr( $name ); ?>[recovery_step2_delay]" value="<?php echo esc_attr( (string) $values['recovery_step2_delay'] ); ?>" min="1" max="168" />
+						<p class="description"><?php esc_html_e( 'Marketing follow-up with a cart restore link and an unsubscribe footer.', 'superdav-ai-newsletter' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Failed order email', 'superdav-ai-newsletter' ); ?></th>
+					<td>
+						<label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[recovery_disable_failed_email]" value="1" <?php checked( ! empty( $values['recovery_disable_failed_email'] ) ); ?> /> <?php esc_html_e( 'Replace the stock WooCommerce "Failed order" customer email (admin emails are unchanged)', 'superdav-ai-newsletter' ); ?></label>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Step 2 coupon', 'superdav-ai-newsletter' ); ?></th>
+					<td>
+						<label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[recovery_coupon_enabled]" value="1" <?php checked( ! empty( $values['recovery_coupon_enabled'] ) ); ?> /> <?php esc_html_e( 'Include a single-use coupon (email-restricted, expires after 48 hours, once per 90 days per email)', 'superdav-ai-newsletter' ); ?></label><br />
+						<label><?php esc_html_e( 'Percent off', 'superdav-ai-newsletter' ); ?> <input type="number" name="<?php echo esc_attr( $name ); ?>[recovery_coupon_percent]" value="<?php echo esc_attr( (string) $values['recovery_coupon_percent'] ); ?>" min="1" max="100" /></label>
+						<label><?php esc_html_e( 'Minimum order subtotal', 'superdav-ai-newsletter' ); ?> <input type="number" name="<?php echo esc_attr( $name ); ?>[recovery_coupon_min_subtotal]" value="<?php echo esc_attr( (string) $values['recovery_coupon_min_subtotal'] ); ?>" min="0" step="0.01" /></label>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="sd-ai-recovery-fallback"><?php esc_html_e( 'Fallback paragraph', 'superdav-ai-newsletter' ); ?></label></th>
+					<td>
+						<textarea id="sd-ai-recovery-fallback" name="<?php echo esc_attr( $name ); ?>[recovery_fallback_paragraph]" rows="3" class="large-text"><?php echo esc_textarea( (string) $values['recovery_fallback_paragraph'] ); ?></textarea>
+						<p class="description"><?php esc_html_e( 'Used when the AI is unavailable, errors, or its output fails the guardrail (digits, currency, links, offer words, over 450 characters).', 'superdav-ai-newsletter' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="sd-ai-recovery-system"><?php esc_html_e( 'Recovery system prompt', 'superdav-ai-newsletter' ); ?></label></th>
+					<td><textarea id="sd-ai-recovery-system" name="<?php echo esc_attr( $name ); ?>[recovery_system_prompt]" rows="4" class="large-text code"><?php echo esc_textarea( (string) $values['recovery_system_prompt'] ); ?></textarea></td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="sd-ai-recovery-signature"><?php esc_html_e( 'Signature', 'superdav-ai-newsletter' ); ?></label></th>
+					<td>
+						<textarea id="sd-ai-recovery-signature" name="<?php echo esc_attr( $name ); ?>[recovery_signature]" rows="2" class="large-text"><?php echo esc_textarea( (string) $values['recovery_signature'] ); ?></textarea>
+						<p class="description"><?php esc_html_e( 'Leave empty to sign with the store name.', 'superdav-ai-newsletter' ); ?></p>
+					</td>
+				</tr>
+			</tbody>
+		</table>
+		<?php
 	}
 
 	/**
@@ -318,6 +437,8 @@ final class SettingsPage {
 
 					</tbody>
 				</table>
+
+				<?php $this->render_recovery_section( $values ); ?>
 
 				<?php submit_button(); ?>
 			</form>

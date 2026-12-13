@@ -64,6 +64,25 @@ composer install
 - **Cache personalized bodies** — reuse on resends.
 - **Fall back on error** — send the original body if the AI call fails (recommended on).
 
+## WooCommerce order recovery
+
+Optional, off by default, and only loaded when WooCommerce is active. Configure under
+`Settings → AI Newsletter → Order recovery`. When a shopper places an order but never pays:
+
+1. **Step 1 (transactional, default 30 min)** — a payment reminder with an AI-written
+   paragraph, the item list (no prices) and a pay link. Delay is clamped below
+   `woocommerce_hold_stock_minutes`. Sent only if the order is still `pending`/`failed`.
+2. **Step 2 (marketing, default 24 h)** — a follow-up with a cart-restore link
+   (`?sd_ai_recover=<token>`), an optional single-use, email-restricted, 48-hour percent
+   coupon, the store address and an unsubscribe link. Skipped if a paid order from the same
+   billing email exists since the original order.
+
+The AI paragraph must pass a guardrail (no digits, `$`, `%`, URLs, or the words
+discount/coupon/free/sale/off; max 450 characters) or the static fallback paragraph is used.
+Subject, links, items and coupon are never AI-generated. Every send/skip is recorded as an
+order note, and recovered revenue (last 90 days) is shown in the settings section. The stock
+WooCommerce "Failed order" customer email can be replaced via a setting.
+
 ## Architecture
 
 ```
