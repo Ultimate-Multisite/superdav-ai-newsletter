@@ -13,6 +13,7 @@ use SdAiNewsletter\Adapters\FluentCRM\FluentCrmAdapter;
 use SdAiNewsletter\Adapters\Groundhogg\GroundhoggAdapter;
 use SdAiNewsletter\Adapters\Newsletter\NewsletterAdapter;
 use SdAiNewsletter\Admin\SettingsPage;
+use SdAiNewsletter\Recovery\AbandonedCartRepository;
 use SdAiNewsletter\Recovery\RecoveryModule;
 
 /**
@@ -107,12 +108,15 @@ final class Plugin {
 	}
 
 	/**
-	 * Activation hook. Currently a no-op (settings are lazy).
+	 * Activation hook. Creates the abandoned-cart table (settings are lazy).
+	 *
+	 * The table is also created lazily on boot when the stored schema version
+	 * is out of date, which covers updates and network activation.
 	 *
 	 * @return void
 	 */
 	public static function activate(): void {
-		// Reserved for future schema migrations / cache table creation.
+		( new AbandonedCartRepository() )->install();
 		do_action( 'sd_ai_newsletter_activate' );
 	}
 

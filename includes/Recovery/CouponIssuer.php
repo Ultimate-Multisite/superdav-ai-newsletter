@@ -80,6 +80,53 @@ final class CouponIssuer {
 			return '';
 		}
 
+		$code = $this->create_coupon( $email );
+
+		$order->update_meta_data( RecoveryScheduler::META_COUPON, $code );
+		$order->save();
+
+		return $code;
+	}
+
+	/**
+	 * Issue (or reuse) a coupon for an abandoned-cart row, under the same rules
+	 * as order recovery: single use, email-restricted, 48h expiry, minimum
+	 * subtotal and at most one per email every 90 days.
+	 *
+	 * The caller persists the returned code on the row.
+	 *
+	 * @param object $row Abandoned-cart row.
+	 * @return string Coupon code, or empty string when none applies.
+	 */
+	public function issue_for_cart( object $row ): string {
+		if ( ! $this->settings->get( 'recovery_coupon_enabled', false ) ) {
+			return '';
+		}
+
+		$existing = (string) $row->coupon;
+		if ( '' !== $existing ) {
+			return $existing;
+		}
+
+		$email = strtolower( trim( (string) $row->email ) );
+		if ( '' === $email || (float) $row->cart_subtotal < (float) $this->settings->get( 'recovery_coupon_min_subtotal', 0 ) ) {
+			return '';
+		}
+
+		if ( $this->received_recently( $email ) ) {
+			return '';
+		}
+
+		return $this->create_coupon( $email );
+	}
+
+	/**
+	 * Create and save the coupon.
+	 *
+	 * @param string $email Lower-cased recipient email.
+	 * @return string Coupon code.
+	 */
+	private function create_coupon( string $email ): string {
 		$percent = max( 1, min( 100, (int) $this->settings->get( 'recovery_coupon_percent', 10 ) ) );
 		$code    = 'recover-' . strtolower( wp_generate_password( 10, false ) );
 
@@ -94,9 +141,6 @@ final class CouponIssuer {
 		$coupon->set_date_expires( time() + self::TTL );
 		$coupon->update_meta_data( self::META_EMAIL, $email );
 		$coupon->save();
-
-		$order->update_meta_data( RecoveryScheduler::META_COUPON, $code );
-		$order->save();
 
 		return $code;
 	}

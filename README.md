@@ -83,6 +83,31 @@ Subject, links, items and coupon are never AI-generated. Every send/skip is reco
 order note, and recovered revenue (last 90 days) is shown in the settings section. The stock
 WooCommerce "Failed order" customer email can be replaced via a setting.
 
+### Abandoned carts (before an order exists)
+
+Optional, off by default (`Capture abandoned carts`, needs order recovery enabled). Covers
+shoppers who typed an email at checkout but never pressed "Place order":
+
+- **Capture** — the classic checkout posts `#billing_email` (and first name) after a short
+  debounce; the Checkout block is captured through the Store API `cart/update-customer`
+  hook. One row per session in `{prefix}sd_ai_abandoned_carts` (email, first name, cart
+  lines, totals, session key, timestamps). A notice under the email field says the cart is
+  saved; the privacy policy link is configurable. Nothing is captured for unsubscribed
+  emails, invalid emails, empty carts or when the module is off.
+- **Sequence** — three marketing emails measured from the last cart activity: 1 h
+  (reminder), 24 h (help offer, reply to invite), 72 h (optional coupon, same rules as order
+  recovery: single use, email-restricted, 48 h expiry, minimum subtotal, one per email per
+  90 days). Each has an AI paragraph (same guardrail and fallback), the restore link
+  (`?sd_ai_recover=cart_<token>`), the store address and an unsubscribe link that feeds the
+  shared unsubscribe list. Delays are configurable in minutes.
+- **Stops** — any order from the session or email, unsubscribe, an emptied cart, the module
+  being disabled, or an active unpaid-order recovery sequence for the same email (order
+  recovery takes precedence). Only the newest active cart per email is mailed.
+- **Privacy** — rows are deleted 30 days after the last activity (daily Action Scheduler
+  job) and on uninstall. A WordPress personal data exporter and eraser cover the table.
+- **Reporting** — carts captured, emails sent per step, recovered orders and revenue are
+  shown next to the order recovery counts.
+
 ## Architecture
 
 ```

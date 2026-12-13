@@ -67,18 +67,57 @@ final class RecoveryCopy {
 	 * @return string
 	 */
 	public function paragraph( WC_Order $order, int $step ): string {
-		$fallback = (string) $this->settings->get( 'recovery_fallback_paragraph', '' );
+		return $this->complete(
+			(string) $this->settings->get( 'recovery_fallback_paragraph', '' ),
+			(string) $this->settings->get( 'recovery_system_prompt', '' ),
+			$this->build_prompt( $order ),
+			'recovery',
+			$order->get_id(),
+			(int) $order->get_customer_id(),
+			$step,
+		);
+	}
 
+	/**
+	 * Paragraph for an abandoned-cart row and step. Always returns plain text.
+	 *
+	 * @param object $row  Abandoned-cart row.
+	 * @param int    $step Step number (1-3).
+	 * @return string
+	 */
+	public function cart_paragraph( object $row, int $step ): string {
+		return $this->complete(
+			(string) $this->settings->get( 'cart_fallback_paragraph', '' ),
+			(string) $this->settings->get( 'cart_system_prompt', '' ),
+			$this->build_cart_prompt( $row, $step ),
+			'recovery_cart',
+			(int) $row->id,
+			0,
+			$step,
+		);
+	}
+
+	/**
+	 * Shared generate, guardrail, cache and fallback flow.
+	 *
+	 * @param string $fallback      Static fallback paragraph.
+	 * @param string $system        System prompt.
+	 * @param string $prompt        User prompt.
+	 * @param string $provider      Cache provider key.
+	 * @param int    $campaign_id   Cache campaign ID (order or cart row).
+	 * @param int    $subscriber_id Cache subscriber ID.
+	 * @param int    $step          Step number.
+	 * @return string
+	 */
+	private function complete( string $fallback, string $system, string $prompt, string $provider, int $campaign_id, int $subscriber_id, int $step ): string {
 		if ( ! $this->ai_client->is_available() ) {
 			return $fallback;
 		}
 
-		$system = (string) $this->settings->get( 'recovery_system_prompt', '' );
-		$prompt = $this->build_prompt( $order );
-		$key    = $this->cache->key(
-			'recovery',
-			$order->get_id(),
-			(int) $order->get_customer_id(),
+		$key = $this->cache->key(
+			$provider,
+			$campaign_id,
+			$subscriber_id,
 			'step' . $step,
 			md5( $system . "\n" . $prompt ),
 		);
@@ -137,6 +176,35 @@ final class RecoveryCopy {
 		return sprintf(
 			"Write the paragraph for this shopper.\n\nFirst name: %s\nItems in the order: %s\nStore name: %s\nStore tagline: %s",
 			self::clean( (string) $order->get_billing_first_name(), 40 ) ?: 'there', // phpcs:ignore Universal.Operators.DisallowShortTernary.Found
+			implode( '; ', array_slice( array_filter( $items ), 0, 8 ) ),
+			self::clean( (string) get_bloginfo( 'name' ), 80 ),
+			self::clean( (string) get_bloginfo( 'description' ), 120 ),
+		);
+	}
+
+	/**
+	 * Build the user prompt for an abandoned cart from untrusted snapshot data.
+	 *
+	 * @param object $row  Abandoned-cart row.
+	 * @param int    $step Step number (1-3).
+	 * @return string
+	 */
+	private function build_cart_prompt( object $row, int $step ): string {
+		$guidance = [
+			1 => 'Step guidance: a gentle reminder that the cart is saved and easy to pick up again. No offer.',
+			2 => 'Step guidance: a friendly offer of help. Say shoppers often have questions about sizing, delivery or choosing between products and that they can simply reply to this email. Do not invent reviews or social proof.',
+			3 => 'Step guidance: a last, low-pressure note that the cart is still saved. No offer.',
+		];
+
+		$items = [];
+		foreach ( AbandonedCartRepository::items( $row ) as $line ) {
+			$items[] = self::clean( $line['name'], 80 );
+		}
+
+		return sprintf(
+			"Write the paragraph for this shopper.\n\n%s\nFirst name: %s\nItems in the cart: %s\nStore name: %s\nStore tagline: %s",
+			$guidance[ $step ] ?? $guidance[1],
+			self::clean( (string) $row->first_name, 40 ) ?: 'there', // phpcs:ignore Universal.Operators.DisallowShortTernary.Found
 			implode( '; ', array_slice( array_filter( $items ), 0, 8 ) ),
 			self::clean( (string) get_bloginfo( 'name' ), 80 ),
 			self::clean( (string) get_bloginfo( 'description' ), 120 ),

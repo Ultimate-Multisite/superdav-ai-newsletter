@@ -40,16 +40,98 @@ final class RecoveryMailer {
 	private CouponIssuer $coupons;
 
 	/**
+	 * Abandoned-cart repository (cart sequence only).
+	 *
+	 * @var AbandonedCartRepository|null
+	 */
+	private ?AbandonedCartRepository $carts;
+
+	/**
 	 * Constructor.
 	 *
-	 * @param Settings     $settings Settings repository.
-	 * @param RecoveryCopy $copy     Copy generator.
-	 * @param CouponIssuer $coupons  Coupon issuer.
+	 * @param Settings                     $settings Settings repository.
+	 * @param RecoveryCopy                 $copy     Copy generator.
+	 * @param CouponIssuer                 $coupons  Coupon issuer.
+	 * @param AbandonedCartRepository|null $carts    Abandoned-cart repository.
 	 */
-	public function __construct( Settings $settings, RecoveryCopy $copy, CouponIssuer $coupons ) {
+	public function __construct( Settings $settings, RecoveryCopy $copy, CouponIssuer $coupons, ?AbandonedCartRepository $carts = null ) {
 		$this->settings = $settings;
 		$this->copy     = $copy;
 		$this->coupons  = $coupons;
+		$this->carts    = $carts;
+	}
+
+	/**
+	 * Send an abandoned-cart step. All three steps are marketing emails with a
+	 * restore link, the store postal address and an unsubscribe link; only step
+	 * 3 may carry a coupon.
+	 *
+	 * @param object $row  Abandoned-cart row.
+	 * @param int    $step Step number (1-3).
+	 * @return bool True when the email was handed to wp_mail successfully.
+	 */
+	public function send_cart( object $row, int $step ): bool {
+		$email = (string) $row->email;
+		if ( null === $this->carts || $step < 1 || $step > 3 || ! is_email( $email ) || ! function_exists( 'WC' ) ) {
+			return false;
+		}
+
+		$args = [
+			'step'       => $step,
+			'first_name' => (string) $row->first_name,
+			'paragraph'  => $this->copy->cart_paragraph( $row, $step ),
+			'items'      => array_map(
+				static fn( array $line ): array => [
+					'name' => $line['name'],
+					'qty'  => $line['qty'],
+				],
+				AbandonedCartRepository::items( $row ),
+			),
+			'signature'  => $this->signature(),
+			'restore'    => CartRestore::url( (string) $row->token ),
+			'coupon'     => '',
+			'percent'    => 0,
+			'unsub_url'  => Unsubscribe::url( (string) $row->token ),
+			'address'    => $this->store_address(),
+		];
+
+		if ( 3 === $step ) {
+			$args['coupon']  = $this->coupons->issue_for_cart( $row );
+			$args['percent'] = (int) $this->settings->get( 'recovery_coupon_percent', 10 );
+			if ( '' !== $args['coupon'] && (string) $row->coupon !== $args['coupon'] ) {
+				$this->carts->set_coupon( (int) $row->id, $args['coupon'] );
+			}
+		}
+
+		$subjects = [
+			1 => __( 'You left something in your cart', 'superdav-ai-newsletter' ),
+			2 => __( 'Can we help with your cart?', 'superdav-ai-newsletter' ),
+			3 => __( 'Your cart is still saved', 'superdav-ai-newsletter' ),
+		];
+		/**
+		 * Filter the abandoned-cart email subject. Subjects are never AI-generated.
+		 *
+		 * @param string $subject Subject.
+		 * @param object $row     Abandoned-cart row.
+		 * @param int    $step    Step number.
+		 */
+		$subject = (string) apply_filters( 'sd_ai_newsletter_cart_subject', $subjects[ $step ], $row, $step );
+
+		$mailer  = WC()->mailer();
+		$html    = $mailer->wrap_message( $subject, $this->render_template( 'cart-' . $step, $step, $args ) );
+		$headers = "Content-Type: text/html\r\n";
+		$reply   = (string) get_option( 'woocommerce_email_from_address', '' );
+		$reply   = is_email( $reply ) ? $reply : (string) get_option( 'admin_email', '' );
+		if ( is_email( $reply ) ) {
+			$headers .= 'Reply-To: ' . $reply . "\r\n";
+		}
+
+		if ( ! (bool) $mailer->send( $email, $subject, $html, $headers ) ) {
+			return false;
+		}
+
+		$this->carts->mark_sent( (int) $row->id, $step );
+		return true;
 	}
 
 	/**
@@ -97,7 +179,7 @@ final class RecoveryMailer {
 		 */
 		$subject = (string) apply_filters( 'sd_ai_newsletter_recovery_subject', $subject, $order, $step );
 
-		$content = $this->render_template( $step, $args );
+		$content = $this->render_template( 'step-' . $step, $step, $args );
 		$mailer  = WC()->mailer();
 		$html    = $mailer->wrap_message( $subject, $content );
 
@@ -180,19 +262,21 @@ final class RecoveryMailer {
 	/**
 	 * Render a step template to a string.
 	 *
+	 * @param string               $name Template basename without extension (`step-1`, `cart-2`).
 	 * @param int                  $step Step number.
 	 * @param array<string, mixed> $args Template arguments.
 	 * @return string
 	 */
-	private function render_template( int $step, array $args ): string { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $args is read by the included template.
-		$file = SD_AI_NEWSLETTER_DIR . '/templates/recovery/step-' . $step . '.php';
+	private function render_template( string $name, int $step, array $args ): string { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $args is read by the included template.
+		$file = SD_AI_NEWSLETTER_DIR . '/templates/recovery/' . $name . '.php';
 		/**
 		 * Filter the recovery template path (allows theme/site overrides).
 		 *
 		 * @param string $file Template path.
 		 * @param int    $step Step number.
+		 * @param string $name Template basename (`step-1`, `cart-2`).
 		 */
-		$file = (string) apply_filters( 'sd_ai_newsletter_recovery_template', $file, $step );
+		$file = (string) apply_filters( 'sd_ai_newsletter_recovery_template', $file, $step, $name );
 
 		ob_start();
 		if ( is_readable( $file ) ) {
