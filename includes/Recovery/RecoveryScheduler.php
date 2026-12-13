@@ -54,6 +54,21 @@ final class RecoveryScheduler {
 	public const META_SENT_PREFIX = '_sd_ai_recovery_sent_';
 
 	/**
+	 * Order meta (on the new order): abandoned-cart row ID it was recovered from.
+	 */
+	public const META_CART_RECOVERED_FROM = '_sd_ai_cart_recovered_from';
+
+	/**
+	 * Action Scheduler hook for abandoned-cart steps.
+	 */
+	public const CART_ACTION_HOOK = 'sd_ai_newsletter_cart_recovery_send';
+
+	/**
+	 * Order statuses that mean the shopper placed an order (checkout drafts and cancelled orders do not count).
+	 */
+	private const ORDER_STATUSES = [ 'pending', 'processing', 'on-hold', 'completed', 'failed' ];
+
+	/**
 	 * Settings repository.
 	 *
 	 * @var Settings
@@ -68,14 +83,23 @@ final class RecoveryScheduler {
 	private RecoveryMailer $mailer;
 
 	/**
+	 * Abandoned-cart repository.
+	 *
+	 * @var AbandonedCartRepository|null
+	 */
+	private ?AbandonedCartRepository $carts;
+
+	/**
 	 * Constructor.
 	 *
-	 * @param Settings       $settings Settings repository.
-	 * @param RecoveryMailer $mailer   Mailer.
+	 * @param Settings                     $settings Settings repository.
+	 * @param RecoveryMailer               $mailer   Mailer.
+	 * @param AbandonedCartRepository|null $carts    Abandoned-cart repository.
 	 */
-	public function __construct( Settings $settings, RecoveryMailer $mailer ) {
+	public function __construct( Settings $settings, RecoveryMailer $mailer, ?AbandonedCartRepository $carts = null ) {
 		$this->settings = $settings;
 		$this->mailer   = $mailer;
+		$this->carts    = $carts;
 	}
 
 	/**
@@ -87,6 +111,187 @@ final class RecoveryScheduler {
 		add_action( 'woocommerce_checkout_order_processed', [ $this, 'on_classic_checkout' ], 20, 1 );
 		add_action( 'woocommerce_store_api_checkout_order_processed', [ $this, 'on_store_api_checkout' ], 20, 1 );
 		add_action( self::ACTION_HOOK, [ $this, 'handle' ], 10, 2 );
+		add_action( self::CART_ACTION_HOOK, [ $this, 'handle_cart' ], 10, 2 );
+	}
+
+	/**
+	 * Schedule the pending steps (1-3) of an abandoned-cart sequence.
+	 *
+	 * Idempotent: a step already sent or already queued is not queued again.
+	 * Steps are timed from the cart's last activity; `handle_cart()` defers a
+	 * step that fires early because the shopper was active again.
+	 *
+	 * @param int $row_id Abandoned-cart row ID.
+	 * @return bool True when the row exists and scheduling was attempted.
+	 */
+	public function schedule_cart( int $row_id ): bool {
+		if ( null === $this->carts || ! function_exists( 'as_schedule_single_action' ) || ! function_exists( 'as_next_scheduled_action' ) ) {
+			return false;
+		}
+		$row = $this->carts->find( $row_id );
+		if ( ! $row || 'active' !== $row->status ) {
+			return false;
+		}
+
+		$base = AbandonedCartRepository::to_ts( $row->last_activity );
+		foreach ( [ 1, 2, 3 ] as $step ) {
+			if ( (int) $row->step_sent >= $step ) {
+				continue;
+			}
+			$args = [
+				'row_id' => $row_id,
+				'step'   => $step,
+			];
+			if ( false !== as_next_scheduled_action( self::CART_ACTION_HOOK, $args, self::GROUP ) ) {
+				continue;
+			}
+			as_schedule_single_action( $base + $this->cart_delay_seconds( $step ), self::CART_ACTION_HOOK, $args, self::GROUP );
+		}
+		return true;
+	}
+
+	/**
+	 * Action Scheduler callback for an abandoned-cart step.
+	 *
+	 * @param int $row_id Row ID.
+	 * @param int $step   Step number.
+	 * @return void
+	 */
+	public function handle_cart( $row_id, $step ): void {
+		if ( null === $this->carts ) {
+			return;
+		}
+		$row_id = (int) $row_id;
+		$step   = (int) $step;
+		$row    = $this->carts->find( $row_id );
+
+		$reason = $this->cart_skip_reason( $row, $step );
+		if ( 'not due' === $reason && $row ) {
+			// The shopper was active again after this step was queued: push the step out.
+			$args = [
+				'row_id' => $row_id,
+				'step'   => $step,
+			];
+			as_schedule_single_action( AbandonedCartRepository::to_ts( $row->last_activity ) + $this->cart_delay_seconds( $step ), self::CART_ACTION_HOOK, $args, self::GROUP );
+			return;
+		}
+		if ( null !== $reason ) {
+			// Permanent conditions end the sequence; transient ones (module off, newer cart, #48 active) leave it intact.
+			if ( $row && in_array( $reason, [ 'order placed', 'email unsubscribed', 'cart emptied', 'invalid email' ], true ) ) {
+				$this->carts->stop( $row_id, 'stopped', $reason );
+			}
+			return;
+		}
+
+		/** @var object $row */
+		$this->mailer->send_cart( $row, $step );
+	}
+
+	/**
+	 * Why an abandoned-cart step must not be sent, or null when it may be.
+	 *
+	 * @param object|null $row  Row.
+	 * @param int         $step Step number.
+	 * @return string|null Reason, or null to send.
+	 */
+	public function cart_skip_reason( ?object $row, int $step ): ?string {
+		if ( null === $this->carts || ! $this->settings->get( 'recovery_enabled', false ) || ! $this->settings->get( 'cart_capture_enabled', false ) ) {
+			return 'module disabled';
+		}
+		if ( ! $row ) {
+			return 'row missing';
+		}
+		if ( 'active' !== $row->status ) {
+			return 'status ' . $row->status;
+		}
+		if ( $step < 1 || $step > 3 ) {
+			return 'unknown step';
+		}
+		if ( (int) $row->step_sent >= $step ) {
+			return 'already sent';
+		}
+
+		$email = (string) $row->email;
+		if ( ! is_email( $email ) ) {
+			return 'invalid email';
+		}
+		if ( Unsubscribe::is_unsubscribed( $email ) ) {
+			return 'email unsubscribed';
+		}
+		if ( empty( AbandonedCartRepository::items( $row ) ) ) {
+			return 'cart emptied';
+		}
+		if ( $this->has_order_since( $email, AbandonedCartRepository::to_ts( $row->created_at ) ) ) {
+			return 'order placed';
+		}
+		if ( $this->has_active_order_sequence( $email ) ) {
+			return 'order recovery sequence active';
+		}
+		if ( $this->carts->has_newer_active_row( $row ) ) {
+			return 'newer cart for this email';
+		}
+		if ( time() < AbandonedCartRepository::to_ts( $row->last_activity ) + $this->cart_delay_seconds( $step ) ) {
+			return 'not due';
+		}
+
+		return null;
+	}
+
+	/**
+	 * Whether the email has placed any order since a timestamp.
+	 *
+	 * @param string $email Billing email.
+	 * @param int    $since Unix timestamp.
+	 * @return bool
+	 */
+	private function has_order_since( string $email, int $since ): bool {
+		$found = wc_get_orders(
+			[
+				'limit'         => 1,
+				'return'        => 'ids',
+				'status'        => self::ORDER_STATUSES,
+				'billing_email' => $email,
+				'date_created'  => '>=' . $since,
+			],
+		);
+		return is_array( $found ) && ! empty( $found );
+	}
+
+	/**
+	 * Whether an unpaid-order recovery sequence is active for the email.
+	 *
+	 * Order recovery takes precedence over the cart sequence, so the same
+	 * shopper is never mailed by both.
+	 *
+	 * @param string $email Billing email.
+	 * @return bool
+	 */
+	private function has_active_order_sequence( string $email ): bool {
+		$found = wc_get_orders(
+			[
+				'limit'         => 1,
+				'return'        => 'ids',
+				'status'        => [ 'pending', 'failed' ],
+				'billing_email' => $email,
+				'date_created'  => '>=' . ( time() - ( 3 * DAY_IN_SECONDS ) ),
+				'meta_key'      => self::META_TOKEN, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'meta_compare'  => 'EXISTS',
+			],
+		);
+		return is_array( $found ) && ! empty( $found );
+	}
+
+	/**
+	 * Delay in seconds from last cart activity for an abandoned-cart step.
+	 *
+	 * @param int $step Step number (1-3).
+	 * @return int
+	 */
+	private function cart_delay_seconds( int $step ): int {
+		$defaults = Settings::recovery_defaults();
+		$key      = 'cart_step' . $step . '_delay';
+		$minutes  = max( 1, (int) $this->settings->get( $key, $defaults[ $key ] ?? 60 ) );
+		return $minutes * MINUTE_IN_SECONDS;
 	}
 
 	/**

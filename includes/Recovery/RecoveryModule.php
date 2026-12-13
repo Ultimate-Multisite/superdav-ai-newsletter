@@ -59,18 +59,29 @@ final class RecoveryModule {
 	 * @return void
 	 */
 	public function register(): void {
-		if ( ! $this->is_active() || ! $this->settings->get( 'recovery_enabled', false ) ) {
+		if ( ! $this->is_active() ) {
+			return;
+		}
+
+		// Stored carts must stay exportable, erasable and expiring even while the module is off.
+		$carts = new AbandonedCartRepository();
+		$carts->maybe_install();
+		$carts->register_cleanup();
+		( new CartPrivacy( $carts ) )->register();
+
+		if ( ! $this->settings->get( 'recovery_enabled', false ) ) {
 			return;
 		}
 
 		$coupons   = new CouponIssuer( $this->settings );
 		$copy      = new RecoveryCopy( $this->settings, $this->ai_client, new PersonalizationCache() );
-		$mailer    = new RecoveryMailer( $this->settings, $copy, $coupons );
-		$scheduler = new RecoveryScheduler( $this->settings, $mailer );
+		$mailer    = new RecoveryMailer( $this->settings, $copy, $coupons, $carts );
+		$scheduler = new RecoveryScheduler( $this->settings, $mailer, $carts );
 
 		$scheduler->register();
-		( new CartRestore() )->register();
+		( new CartRestore( $carts ) )->register();
 		( new Unsubscribe() )->register();
+		( new CartCapture( $this->settings, $carts, $scheduler ) )->register();
 
 		if ( $this->settings->get( 'recovery_disable_failed_email', true ) ) {
 			add_filter( 'woocommerce_email_enabled_customer_failed_order', '__return_false' );

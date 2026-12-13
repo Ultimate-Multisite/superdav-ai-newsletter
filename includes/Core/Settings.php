@@ -97,6 +97,13 @@ final class Settings {
 			'recovery_fallback_paragraph'    => 'We noticed your order is still waiting for payment. If something got in the way, no worries: your items are set aside for a short while and you can pick up right where you left off.',
 			'recovery_system_prompt'         => 'You write one short paragraph for a friendly store email to a shopper who started an order but has not paid yet. Write 2 to 3 warm, personal sentences. Do not mention prices, discounts, coupons or offers. Do not use digits, currency symbols, percent signs or links. Output only the paragraph as plain text.',
 			'recovery_signature'             => '',
+			'cart_capture_enabled'           => false,
+			'cart_step1_delay'               => 60,
+			'cart_step2_delay'               => 1440,
+			'cart_step3_delay'               => 4320,
+			'cart_notice_privacy_link'       => true,
+			'cart_fallback_paragraph'        => 'You left a few things in your cart, and we have kept them for you. If something stopped you from finishing, you can pick up right where you left off.',
+			'cart_system_prompt'             => 'You write one short paragraph for a friendly store email to a shopper who left items in their cart before ordering. Write 2 to 3 warm, personal sentences that follow the step guidance in the request. Never invent reviews, ratings, numbers, customer counts or claims about the products. Do not mention prices, discounts, coupons or offers. Do not use digits, currency symbols, percent signs or links. Output only the paragraph as plain text.',
 		];
 	}
 

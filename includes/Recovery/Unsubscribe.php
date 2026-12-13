@@ -83,6 +83,12 @@ final class Unsubscribe {
 		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$token = sanitize_text_field( wp_unslash( (string) $_GET[ self::QUERY_VAR ] ) );
+
+		if ( 0 === strpos( $token, AbandonedCartRepository::TOKEN_PREFIX ) ) {
+			$this->handle_cart_token( $token );
+			return;
+		}
+
 		$order = RecoveryScheduler::find_order_by_token( $token );
 
 		if ( ! $order ) {
@@ -102,6 +108,35 @@ final class Unsubscribe {
 
 		wp_die(
 			esc_html__( 'You have been unsubscribed. You will not receive further order reminder emails from this store.', 'superdav-ai-newsletter' ),
+			esc_html__( 'Unsubscribed', 'superdav-ai-newsletter' ),
+			[ 'response' => 200 ],
+		);
+	}
+
+	/**
+	 * Unsubscribe via an abandoned-cart token: add the email to the shared list and stop the cart.
+	 *
+	 * @param string $token Cart-snapshot token.
+	 * @return void
+	 */
+	private function handle_cart_token( string $token ): void {
+		$carts = new AbandonedCartRepository();
+		$row   = $carts->find_by_token( $token );
+
+		if ( ! $row ) {
+			wp_die(
+				esc_html__( 'This unsubscribe link is no longer valid.', 'superdav-ai-newsletter' ),
+				esc_html__( 'Unsubscribe', 'superdav-ai-newsletter' ),
+				[ 'response' => 200 ],
+			);
+			return;
+		}
+
+		self::add( (string) $row->email );
+		$carts->stop( (int) $row->id, 'stopped', 'email unsubscribed' );
+
+		wp_die(
+			esc_html__( 'You have been unsubscribed. You will not receive further cart or order reminder emails from this store.', 'superdav-ai-newsletter' ),
 			esc_html__( 'Unsubscribed', 'superdav-ai-newsletter' ),
 			[ 'response' => 200 ],
 		);

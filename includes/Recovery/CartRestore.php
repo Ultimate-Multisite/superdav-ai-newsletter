@@ -30,6 +30,27 @@ final class CartRestore {
 	private const SESSION_KEY = 'sd_ai_recovered_from';
 
 	/**
+	 * WooCommerce session key holding the abandoned-cart row ID restored from.
+	 */
+	private const CART_SESSION_KEY = 'sd_ai_cart_recovered_from';
+
+	/**
+	 * Abandoned-cart repository (cart-snapshot tokens).
+	 *
+	 * @var AbandonedCartRepository|null
+	 */
+	private ?AbandonedCartRepository $carts;
+
+	/**
+	 * Constructor.
+	 *
+	 * @param AbandonedCartRepository|null $carts Abandoned-cart repository; null disables cart-snapshot tokens.
+	 */
+	public function __construct( ?AbandonedCartRepository $carts = null ) {
+		$this->carts = $carts;
+	}
+
+	/**
 	 * Register hooks.
 	 *
 	 * @return void
@@ -73,6 +94,8 @@ final class CartRestore {
 		if ( ! $order instanceof WC_Order || ! function_exists( 'WC' ) || ! WC()->session ) {
 			return;
 		}
+		$this->attribute_cart( $order );
+
 		$from = (int) WC()->session->get( self::SESSION_KEY );
 		if ( $from <= 0 || $from === $order->get_id() ) {
 			return;
@@ -80,6 +103,23 @@ final class CartRestore {
 		$order->update_meta_data( RecoveryScheduler::META_RECOVERED_FROM, $from );
 		$order->save();
 		WC()->session->set( self::SESSION_KEY, null );
+	}
+
+	/**
+	 * Mark a new order as recovered from an abandoned cart, when the shopper came via a cart restore link.
+	 *
+	 * @param WC_Order $order New order.
+	 * @return void
+	 */
+	private function attribute_cart( WC_Order $order ): void {
+		$row_id = (int) WC()->session->get( self::CART_SESSION_KEY );
+		if ( $row_id <= 0 || null === $this->carts ) {
+			return;
+		}
+		$order->update_meta_data( RecoveryScheduler::META_CART_RECOVERED_FROM, $row_id );
+		$order->save();
+		$this->carts->stop( $row_id, 'recovered', 'order placed' );
+		WC()->session->set( self::CART_SESSION_KEY, null );
 	}
 
 	/**
@@ -94,6 +134,12 @@ final class CartRestore {
 		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$token = sanitize_text_field( wp_unslash( (string) $_GET[ self::QUERY_VAR ] ) );
+
+		if ( 0 === strpos( $token, AbandonedCartRepository::TOKEN_PREFIX ) ) {
+			$this->restore_cart_snapshot( $token );
+			return;
+		}
+
 		$order = RecoveryScheduler::find_order_by_token( $token );
 
 		if ( ! $order || 'trash' === $order->get_status() || ! WC()->cart || ! WC()->customer || ! WC()->session ) {
@@ -122,6 +168,56 @@ final class CartRestore {
 				$added,
 			),
 		);
+
+		wp_safe_redirect( wc_get_checkout_url() );
+		exit;
+	}
+
+	/**
+	 * Restore a cart from an abandoned-cart snapshot and redirect to checkout.
+	 *
+	 * @param string $token Cart-snapshot token.
+	 * @return void
+	 */
+	private function restore_cart_snapshot( string $token ): void {
+		$row   = null !== $this->carts ? $this->carts->find_by_token( $token ) : null;
+		$items = $row ? AbandonedCartRepository::items( $row ) : [];
+
+		if ( ! $row || 'active' !== $row->status || empty( $items ) || ! WC()->cart || ! WC()->customer || ! WC()->session ) {
+			wp_safe_redirect( function_exists( 'wc_get_page_permalink' ) ? wc_get_page_permalink( 'shop' ) : home_url( '/' ) );
+			exit;
+		}
+
+		if ( ! WC()->session->has_session() ) {
+			WC()->session->set_customer_session_cookie( true );
+		}
+
+		WC()->cart->empty_cart();
+		$added = 0;
+		foreach ( $items as $line ) {
+			$product = wc_get_product( $line['variation_id'] > 0 ? $line['variation_id'] : $line['product_id'] );
+			if ( ! $product || ! $product->is_purchasable() || ! $product->is_in_stock() ) {
+				continue;
+			}
+			if ( false !== WC()->cart->add_to_cart( $line['product_id'], $line['qty'], $line['variation_id'], $line['variation'] ) ) {
+				++$added;
+			}
+		}
+
+		$customer = WC()->customer;
+		$customer->set_billing_email( (string) $row->email );
+		if ( '' !== (string) $row->first_name ) {
+			$customer->set_billing_first_name( (string) $row->first_name );
+		}
+		$customer->save();
+
+		if ( '' !== (string) $row->coupon && $added > 0 ) {
+			WC()->cart->apply_coupon( (string) $row->coupon );
+		}
+
+		// Keep one live row per email: the browser that opened the link owns the cart now.
+		$this->carts->adopt_session( (int) $row->id, substr( (string) WC()->session->get_customer_id(), 0, 64 ) );
+		WC()->session->set( self::CART_SESSION_KEY, (int) $row->id );
 
 		wp_safe_redirect( wc_get_checkout_url() );
 		exit;

@@ -166,6 +166,18 @@ final class SettingsPage {
 			: $defaults['recovery_system_prompt'];
 		$out['recovery_signature']          = isset( $input['recovery_signature'] ) ? sanitize_textarea_field( (string) $input['recovery_signature'] ) : '';
 
+		$out['cart_capture_enabled']     = ! empty( $input['cart_capture_enabled'] );
+		$out['cart_notice_privacy_link'] = ! empty( $input['cart_notice_privacy_link'] );
+		$out['cart_step1_delay']         = isset( $input['cart_step1_delay'] ) ? max( 1, min( 1440, (int) $input['cart_step1_delay'] ) ) : $defaults['cart_step1_delay'];
+		$out['cart_step2_delay']         = isset( $input['cart_step2_delay'] ) ? max( 1, min( 10080, (int) $input['cart_step2_delay'] ) ) : $defaults['cart_step2_delay'];
+		$out['cart_step3_delay']         = isset( $input['cart_step3_delay'] ) ? max( 1, min( 20160, (int) $input['cart_step3_delay'] ) ) : $defaults['cart_step3_delay'];
+		$out['cart_fallback_paragraph']  = isset( $input['cart_fallback_paragraph'] ) && '' !== trim( (string) $input['cart_fallback_paragraph'] )
+			? sanitize_textarea_field( (string) $input['cart_fallback_paragraph'] )
+			: $defaults['cart_fallback_paragraph'];
+		$out['cart_system_prompt']       = isset( $input['cart_system_prompt'] ) && '' !== trim( (string) $input['cart_system_prompt'] )
+			? sanitize_textarea_field( (string) $input['cart_system_prompt'] )
+			: $defaults['cart_system_prompt'];
+
 		return $out;
 	}
 
@@ -195,6 +207,20 @@ final class SettingsPage {
 					(int) $stats['sent_2'],
 					(int) $stats['recovered'],
 					wp_kses_post( function_exists( 'wc_price' ) ? wc_price( (float) $stats['revenue'] ) : (string) $stats['revenue'] ),
+				);
+				?>
+			</p>
+			<p>
+				<?php
+				printf(
+					/* translators: 1: carts captured, 2-4: emails sent per step, 5: recovered orders, 6: recovered revenue (formatted) */
+					esc_html__( 'Abandoned carts, last 90 days (captured carts and sends are counted for 30 days, the retention period): %1$d carts captured, %2$d / %3$d / %4$d emails sent (steps 1 / 2 / 3), %5$d recovered orders, %6$s recovered revenue.', 'superdav-ai-newsletter' ),
+					(int) $stats['cart_captured'],
+					(int) $stats['cart_sent_1'],
+					(int) $stats['cart_sent_2'],
+					(int) $stats['cart_sent_3'],
+					(int) $stats['cart_recovered'],
+					wp_kses_post( function_exists( 'wc_price' ) ? wc_price( (float) $stats['cart_revenue'] ) : (string) $stats['cart_revenue'] ),
 				);
 				?>
 			</p>
@@ -251,6 +277,41 @@ final class SettingsPage {
 						<textarea id="sd-ai-recovery-signature" name="<?php echo esc_attr( $name ); ?>[recovery_signature]" rows="2" class="large-text"><?php echo esc_textarea( (string) $values['recovery_signature'] ); ?></textarea>
 						<p class="description"><?php esc_html_e( 'Leave empty to sign with the store name.', 'superdav-ai-newsletter' ); ?></p>
 					</td>
+				</tr>
+			</tbody>
+		</table>
+
+		<h3><?php esc_html_e( 'Abandoned carts (before an order exists)', 'superdav-ai-newsletter' ); ?></h3>
+		<p class="description"><?php esc_html_e( 'Saves the email typed at checkout with a cart snapshot and sends up to three marketing emails if no order follows. The coupon settings above apply to the third email only. Requires "Enable order recovery". Off by default.', 'superdav-ai-newsletter' ); ?></p>
+		<table class="form-table" role="presentation">
+			<tbody>
+				<tr>
+					<th scope="row"><label for="sd-ai-cart-enabled"><?php esc_html_e( 'Capture abandoned carts', 'superdav-ai-newsletter' ); ?></label></th>
+					<td>
+						<input type="checkbox" id="sd-ai-cart-enabled" name="<?php echo esc_attr( $name ); ?>[cart_capture_enabled]" value="1" <?php checked( ! empty( $values['cart_capture_enabled'] ) ); ?> />
+						<p class="description"><?php esc_html_e( 'Stores the email and cart for 30 days after the last activity. Shoppers see a notice under the email field. Exporter and eraser are available under Tools.', 'superdav-ai-newsletter' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Privacy policy link', 'superdav-ai-newsletter' ); ?></th>
+					<td><label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[cart_notice_privacy_link]" value="1" <?php checked( ! empty( $values['cart_notice_privacy_link'] ) ); ?> /> <?php esc_html_e( 'Link the privacy policy page in the checkout notice', 'superdav-ai-newsletter' ); ?></label></td>
+				</tr>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Email delays (minutes after last cart activity)', 'superdav-ai-newsletter' ); ?></th>
+					<td>
+						<label><?php esc_html_e( 'Email 1', 'superdav-ai-newsletter' ); ?> <input type="number" name="<?php echo esc_attr( $name ); ?>[cart_step1_delay]" value="<?php echo esc_attr( (string) $values['cart_step1_delay'] ); ?>" min="1" max="1440" /></label>
+						<label><?php esc_html_e( 'Email 2', 'superdav-ai-newsletter' ); ?> <input type="number" name="<?php echo esc_attr( $name ); ?>[cart_step2_delay]" value="<?php echo esc_attr( (string) $values['cart_step2_delay'] ); ?>" min="1" max="10080" /></label>
+						<label><?php esc_html_e( 'Email 3', 'superdav-ai-newsletter' ); ?> <input type="number" name="<?php echo esc_attr( $name ); ?>[cart_step3_delay]" value="<?php echo esc_attr( (string) $values['cart_step3_delay'] ); ?>" min="1" max="20160" /></label>
+						<p class="description"><?php esc_html_e( 'Defaults: 60 (1 hour), 1440 (24 hours), 4320 (72 hours).', 'superdav-ai-newsletter' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="sd-ai-cart-fallback"><?php esc_html_e( 'Cart fallback paragraph', 'superdav-ai-newsletter' ); ?></label></th>
+					<td><textarea id="sd-ai-cart-fallback" name="<?php echo esc_attr( $name ); ?>[cart_fallback_paragraph]" rows="3" class="large-text"><?php echo esc_textarea( (string) $values['cart_fallback_paragraph'] ); ?></textarea></td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="sd-ai-cart-system"><?php esc_html_e( 'Cart system prompt', 'superdav-ai-newsletter' ); ?></label></th>
+					<td><textarea id="sd-ai-cart-system" name="<?php echo esc_attr( $name ); ?>[cart_system_prompt]" rows="4" class="large-text code"><?php echo esc_textarea( (string) $values['cart_system_prompt'] ); ?></textarea></td>
 				</tr>
 			</tbody>
 		</table>

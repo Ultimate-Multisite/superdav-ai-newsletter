@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sequence scheduled with Action Scheduler, AI-written paragraph with guardrail and
   static fallback, optional single-use coupon, cart-restore link, per-site unsubscribe,
   order-note audit trail and recovered-revenue stats. Off by default.
+- WooCommerce abandoned-cart recovery for carts abandoned before an order exists:
+  checkout email capture (classic script and Store API hook) into a per-site
+  `sd_ai_abandoned_carts` table, a three-email AI sequence (1 h / 24 h / 72 h, coupon in
+  the last email only), cart-snapshot restore link, shared unsubscribe list, 30-day
+  retention cleanup, personal data exporter and eraser, uninstall cleanup and reporting.
+  Order recovery takes precedence for the same email. Off by default.
 
 ## [0.2.0] - 2026-05-07
 
